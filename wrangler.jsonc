@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bl-check",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "r2_buckets": [
+    { "binding": "DOCS", "bucket_name": "bl-check-docs" }
+  ],
+  // 02:00 IST every night = 20:30 UTC
+  "triggers": { "crons": ["30 20 * * *"] },
+  "vars": {
+    "SUPABASE_URL": "https://abehkdfofglvvneqisbf.supabase.co",
+    "RETENTION_BACKSTOP_DAYS": "45",
+    "MAX_UPLOAD_MB": "25"
+  },
+  "observability": { "enabled": true }
+  // Secrets (set with `wrangler secret put`): SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY
+}
