@@ -241,7 +241,11 @@ async function route(req: Request, env: Env): Promise<Response> {
   const p = url.pathname;
   const m = req.method;
   if (p === '/api/health') return json({ ok: true });
-  if (!env.SUPABASE_SERVICE_ROLE_KEY) throw new HttpError(500, 'Server is missing SUPABASE_SERVICE_ROLE_KEY');
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) {
+    // Names only (never values), to diagnose secrets saved under a slightly different name or in Build settings.
+    const seen = Object.keys(env).filter((k) => /SUPA|ANTHROP|KEY|SECRET/i.test(k));
+    throw new HttpError(500, `Server is missing SUPABASE_SERVICE_ROLE_KEY. Secrets the Worker can see at runtime: ${seen.length ? seen.map((k) => `"${k}"`).join(', ') : 'none'}`);
+  }
 
   const db = admin(env);
   const user = await authenticate(req, db);
