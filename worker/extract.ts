@@ -117,8 +117,8 @@ export async function extractWithClaude(opts: {
       'Copy values exactly as printed (keep line breaks in address blocks as "\\n"). Never infer, correct or invent a value: use null when a field is not on the document. ' +
       'Dates must be YYYY-MM-DD. Keep units with weights and the package kind with quantities.',
     tools: [tool],
-    tool_choice: { type: 'tool', name: 'record_fields' },
-    messages: [{ role: 'user', content: [...opts.blocks, { type: 'text', text: `${ctx}\n\nRecord the requested fields using record_fields.` }] }],
+    tool_choice: { type: 'auto' },
+    messages: [{ role: 'user', content: [...opts.blocks, { type: 'text', text: `${ctx}\n\nCall the record_fields tool exactly once with the requested fields. Do not answer in prose.` }] }],
   };
 
   let res: Response | null = null;
@@ -135,10 +135,19 @@ export async function extractWithClaude(opts: {
     const msg = await res!.text().catch(() => '');
     throw new Error(`Claude API ${res!.status}: ${msg.slice(0, 300)}`);
   }
-  const out = (await res!.json()) as { content: { type: string; input?: unknown }[]; usage?: { input_tokens: number; output_tokens: number } };
-  const call = out.content.find((c) => c.type === 'tool_use');
-  if (!call?.input) throw new Error('Claude returned no structured result');
-  const input = call.input as Omit<Extraction, 'model' | 'parts' | 'extracted_at'>;
+  const out = (await res!.json()) as { content: { type: string; input?: unknown; text?: string }[]; usage?: { input_tokens: number; output_tokens: number } };
+  let input = out.content.find((c) => c.type === 'tool_use')?.input as Omit<Extraction, 'model' | 'parts' | 'extracted_at'> | undefined;
+  if (!input) {
+    // Fallback: the model answered with JSON text instead of calling the tool.
+    const text = out.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n');
+    const m = text.match(/\{[\s\S]*\}/);
+    try {
+      input = m ? JSON.parse(m[0]) : undefined;
+    } catch {
+      input = undefined;
+    }
+  }
+  if (!input) throw new Error('Claude returned no structured result');
   return {
     shipment: input.shipment ?? {},
     containers: Array.isArray(input.containers) ? input.containers : [],
