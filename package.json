@@ -12,7 +12,10 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
+    "@kenjiuno/msgreader": "^1.29.0",
     "@supabase/supabase-js": "^2.120.0",
+    "fflate": "^0.8.3",
+    "postal-mime": "^4.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"

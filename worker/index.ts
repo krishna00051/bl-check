@@ -1,5 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { ACCEPTED_EXT, DOC_TYPES, type AppRole, type DocType } from '../shared/domain';
+import { fileToBlocks } from './files';
+import { extractWithClaude, type Extraction, type FieldDef } from './extract';
+import { runCheck } from './check';
 
 export interface Env {
   DOCS: R2Bucket;
@@ -9,6 +12,7 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   RETENTION_BACKSTOP_DAYS?: string;
   MAX_UPLOAD_MB?: string;
+  CLAUDE_MODEL?: string;
 }
 
 type User = { id: string; email: string; role: AppRole };
@@ -160,6 +164,51 @@ async function createUser(req: Request, db: SupabaseClient, user: User) {
   return json({ id: data.user?.id }, 201);
 }
 
+// ---------- AI reading ----------
+
+async function extractDocument(env: Env, db: SupabaseClient, user: User, docId: string) {
+  requireEdit(user);
+  if (!env.ANTHROPIC_API_KEY) throw new HttpError(500, 'ANTHROPIC_API_KEY secret is not set on the Worker');
+  const { data: doc } = await db.from('documents').select('*').eq('id', docId).single();
+  if (!doc) throw new HttpError(404, 'Document not found');
+  if (doc.purged_at) throw new HttpError(410, 'File was deleted under the retention rule');
+  const { data: ship } = await db.from('shipments').select('id, invoice_no, consignee_name, status').eq('id', doc.shipment_id).single();
+  if (!ship || ship.status === 'approved') throw new HttpError(409, 'Shipment is approved and locked');
+
+  const obj = await env.DOCS.get(doc.r2_key);
+  if (!obj) throw new HttpError(410, 'File is no longer in storage');
+  await db.from('documents').update({ extraction_status: 'running', extraction_error: null }).eq('id', docId);
+
+  try {
+    const { data: fields } = await db.from('field_map').select('field_key, field_label, source_doc, level, active').order('sl_no');
+    // Context from documents already read: consignee from the invoice, containers from the Draft BL.
+    const { data: others } = await db.from('documents').select('doc_type, extraction').eq('shipment_id', doc.shipment_id).eq('extraction_status', 'done');
+    const inv = others?.find((o) => o.doc_type === 'custom_invoice')?.extraction as Extraction | undefined;
+    const containers = [...new Set((others ?? []).filter((o) => o.doc_type === 'draft_bl').flatMap((o) => ((o.extraction as Extraction)?.containers ?? []).map((c) => c.container_no)))];
+    const consignee = ship.consignee_name || inv?.shipment?.consignee_details?.split('\n')[0] || null;
+
+    const { blocks, parts } = await fileToBlocks(doc.file_name, doc.mime_type, await obj.arrayBuffer());
+    if (!parts.length) throw new Error('Nothing readable in this file (unsupported format)');
+    const extraction = await extractWithClaude({
+      apiKey: env.ANTHROPIC_API_KEY,
+      model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+      docType: doc.doc_type as DocType,
+      fileName: doc.file_name,
+      blocks,
+      parts,
+      fields: (fields ?? []) as FieldDef[],
+      context: { invoice_no: ship.invoice_no, consignee_name: consignee, containers },
+    });
+    await db.from('documents').update({ extraction_status: 'done', extraction, extraction_error: null }).eq('id', docId);
+    await audit(db, user.id, doc.shipment_id, 'document_read', { file: doc.file_name, model: extraction.model, usage: extraction.usage });
+    return json({ id: docId, status: 'done', containers: extraction.containers.length, notes: extraction.notes ?? '' });
+  } catch (e) {
+    const msg = (e as Error).message;
+    await db.from('documents').update({ extraction_status: 'failed', extraction_error: msg }).eq('id', docId);
+    throw new HttpError(502, `${doc.file_name}: ${msg}`);
+  }
+}
+
 // ---------- retention ----------
 
 /** Nightly: delete files 15 days after approval; backstop marks files the R2 lifecycle rule removed. */
@@ -254,9 +303,16 @@ async function route(req: Request, env: Env): Promise<Response> {
   if ((r = p.match(/^\/api\/shipments\/([\w-]+)\/documents$/)) && m === 'POST') return uploadDocument(req, env, db, user, r[1]);
   if ((r = p.match(/^\/api\/documents\/([\w-]+)\/file$/)) && m === 'GET') return downloadDocument(env, db, r[1]);
   if ((r = p.match(/^\/api\/documents\/([\w-]+)$/)) && m === 'DELETE') return deleteDocument(env, db, user, r[1]);
+  if ((r = p.match(/^\/api\/documents\/([\w-]+)\/extract$/)) && m === 'POST') return extractDocument(env, db, user, r[1]);
   if ((r = p.match(/^\/api\/shipments\/([\w-]+)\/check$/)) && m === 'POST') {
     requireEdit(user);
-    throw new HttpError(501, 'The automatic check (AI reading + field comparison) arrives in the next build.');
+    const ship = await loadShipment(db, r[1]);
+    if (ship.status === 'approved') throw new HttpError(409, 'Shipment is approved and locked');
+    try {
+      return json(await runCheck(db, r[1], user.id));
+    } catch (e) {
+      throw new HttpError(422, (e as Error).message);
+    }
   }
   if (p === '/api/admin/users' && m === 'POST') return createUser(req, db, user);
   if (p === '/api/admin/selftest' && m === 'GET') {

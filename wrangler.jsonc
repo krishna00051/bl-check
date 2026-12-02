@@ -16,7 +16,8 @@
   "vars": {
     "SUPABASE_URL": "https://abehkdfofglvvneqisbf.supabase.co",
     "RETENTION_BACKSTOP_DAYS": "45",
-    "MAX_UPLOAD_MB": "25"
+    "MAX_UPLOAD_MB": "25",
+    "CLAUDE_MODEL": "claude-sonnet-5-5"
   },
   "observability": { "enabled": true }
   // Secrets (set with `wrangler secret put`): SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY

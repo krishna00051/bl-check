@@ -7,7 +7,7 @@ import { fmtDateTime, fmtSize } from '../lib/format';
 import { ErrorNote, PageHeader, Pill, Spinner, StatusPill } from '../components/ui';
 import { ACCEPTED_EXT, DOC_LABEL, SOURCE_DOCS, type DocType, type ShipmentStatus } from '../../shared/domain';
 
-type Doc = { id: string; doc_type: DocType; container_no: string | null; file_name: string; size_bytes: number; uploaded_at: string; purged_at: string | null };
+type Doc = { id: string; doc_type: DocType; container_no: string | null; file_name: string; size_bytes: number; uploaded_at: string; purged_at: string | null; extraction_status: string; extraction_error: string | null };
 type Shipment = { id: string; invoice_no: string; consignee_code: string | null; consignee_name: string | null; mail_format: string; expected_containers: number | null; status: ShipmentStatus; chas: { name: string } | null };
 
 const HINT: Partial<Record<DocType, string>> = {
@@ -38,7 +38,7 @@ export default function ShipmentSetup() {
   const load = useCallback(async () => {
     const { data: s } = await supabase.from('shipments').select('id, invoice_no, consignee_code, consignee_name, mail_format, expected_containers, status, chas(name)').eq('id', id!).single();
     setShip(s as unknown as Shipment);
-    const { data: d } = await supabase.from('documents').select('id, doc_type, container_no, file_name, size_bytes, uploaded_at, purged_at').eq('shipment_id', id!).order('uploaded_at');
+    const { data: d } = await supabase.from('documents').select('id, doc_type, container_no, file_name, size_bytes, uploaded_at, purged_at, extraction_status, extraction_error').eq('shipment_id', id!).order('uploaded_at');
     setDocs((d as Doc[]) ?? []);
     if (s?.consignee_code) {
       const { count } = await supabase.from('address_master').select('id', { count: 'exact', head: true }).eq('consignee_code', s.consignee_code);
@@ -88,7 +88,27 @@ export default function ShipmentSetup() {
 
   async function runCheck() {
     setError(null);
-    setBusy('Running check…');
+    // Read the invoice first (gives the consignee), then the Draft BL (gives containers), then the rest.
+    const order: DocType[] = ['custom_invoice', 'packing_list', 'draft_bl'];
+    const todo = docs
+      .filter((d) => !d.purged_at && d.extraction_status !== 'done')
+      .sort((a, b) => (order.indexOf(a.doc_type) + 1 || 9) - (order.indexOf(b.doc_type) + 1 || 9));
+    const failures: string[] = [];
+    for (const [i, d] of todo.entries()) {
+      setBusy(`Reading ${i + 1} of ${todo.length}: ${d.file_name} (about 10–40 seconds each)…`);
+      try {
+        await api(`/api/documents/${d.id}/extract`, { method: 'POST' });
+      } catch (e) {
+        failures.push((e as Error).message);
+      }
+    }
+    await load();
+    if (failures.length) {
+      setBusy(null);
+      setError(`Could not read ${failures.length} file(s): ${failures.join(' · ')}. Remove or replace them, then run the check again.`);
+      return;
+    }
+    setBusy('Comparing fields…');
     try {
       await api(`/api/shipments/${id}/check`, { method: 'POST' });
       nav(`/shipments/${id}`);
@@ -111,6 +131,8 @@ export default function ShipmentSetup() {
         {d.file_name}
       </button>
       <span className="shrink-0 text-muted">{fmtSize(d.size_bytes)}</span>
+      {d.extraction_status === 'done' && <span className="shrink-0 font-semibold text-emerald-700" title="Read by AI">✓ Read</span>}
+      {d.extraction_status === 'failed' && <span className="shrink-0 font-semibold text-orange-700" title={d.extraction_error ?? ''}>Couldn’t read</span>}
       {!locked && <button type="button" onClick={() => remove(d)} className="shrink-0 text-muted hover:text-orange-700" aria-label={`Remove ${d.file_name}`}>✕</button>}
     </div>
   );
@@ -192,6 +214,10 @@ export default function ShipmentSetup() {
         </div>
       </section>
 
+      <div className="flex flex-col gap-2">
+        <ErrorNote error={error} />
+        {busy && <div className="rounded-lg bg-brand-soft px-3 py-2 text-sm text-brand-ink">{busy}</div>}
+      </div>
       <div className="flex flex-wrap items-center justify-end gap-3">
         <span className="flex-[1_1_300px] text-sm text-muted">Fields with a missing source are shown as “No source” in the report, not as a match. Files are deleted 15 days after approval; results stay.</span>
         <Link to={`/shipments/${id}`} className="btn-secondary">View report</Link>

@@ -30,6 +30,7 @@ const ACTION: Record<string, string> = {
   shipment_created: 'Check created',
   document_uploaded: 'Document uploaded',
   document_removed: 'Document removed',
+  document_read: 'Document read by AI',
   check_run: 'Check run',
   field_accepted: 'Mismatch accepted with remark',
   cha_queried: 'CHA queried',
