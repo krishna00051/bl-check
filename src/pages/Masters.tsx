@@ -9,7 +9,7 @@ type Cha = { id: string; name: string; email: string; cc_emails: string[]; activ
 type Addr = { id: string; consignee_code: string; consignee_name: string; consignee_details: string; notify_details: string; notify2_details: string; delivery_address: string; active: boolean };
 type User = { id: string; email: string; full_name: string; role: AppRole; active: boolean };
 
-const TABS = ['CHAs', 'Address master', 'Users'] as const;
+const TABS = ['CHAs', 'Address master', 'Users', 'System'] as const;
 
 export default function Masters() {
   const [tab, setTab] = useState<(typeof TABS)[number]>('CHAs');
@@ -24,6 +24,7 @@ export default function Masters() {
       {tab === 'CHAs' && <Chas />}
       {tab === 'Address master' && <Addresses />}
       {tab === 'Users' && <Users />}
+      {tab === 'System' && <System />}
     </>
   );
 }
@@ -193,6 +194,53 @@ function Users() {
           ))}
         </tbody>
       </table>
+    </section>
+  );
+}
+
+type SysCheck = { name: string; ok: boolean; detail: string };
+
+function System() {
+  const { isAdmin } = useAuth();
+  const [checks, setChecks] = useState<SysCheck[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ checks: SysCheck[] }>('/api/admin/selftest');
+      setChecks(r.checks);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!isAdmin) return <ErrorNote error="Admin only." />;
+  return (
+    <section className="card flex flex-col gap-4 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-bold">System check</h2>
+          <p className="text-sm text-muted">Tests the database, file storage and Claude API key. Uses no AI tokens.</p>
+        </div>
+        <button type="button" className="btn-primary" onClick={run} disabled={busy}>{busy ? 'Checking…' : 'Run system check'}</button>
+      </div>
+      <ErrorNote error={error} />
+      {checks && (
+        <div className="flex flex-col divide-y divide-slate-100 rounded-lg border border-line">
+          {checks.map((c) => (
+            <div key={c.name} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+              {c.ok ? <Pill tone="green">OK</Pill> : <Pill tone="orange">Failed</Pill>}
+              <span className="w-48 font-semibold">{c.name}</span>
+              <span className="text-muted">{c.detail}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

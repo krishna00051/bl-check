@@ -190,6 +190,50 @@ export async function purgeExpired(env: Env) {
   return purged;
 }
 
+// ---------- system check ----------
+
+type Check = { name: string; ok: boolean; detail: string };
+
+/** Admin-only health check of each dependency. The Claude check lists models only: no tokens are used. */
+async function selfTest(env: Env, db: SupabaseClient): Promise<{ checks: Check[] }> {
+  const checks: Check[] = [];
+  const run = async (name: string, fn: () => Promise<string>) => {
+    try {
+      checks.push({ name, ok: true, detail: await fn() });
+    } catch (e) {
+      checks.push({ name, ok: false, detail: (e as Error).message });
+    }
+  };
+
+  await run('Database (Supabase)', async () => {
+    const { count, error } = await db.from('field_map').select('field_key', { count: 'exact', head: true });
+    if (error) throw new Error(error.message);
+    return `Connected · ${count} fields in field map`;
+  });
+
+  await run('File storage (R2)', async () => {
+    const key = `selftest/${crypto.randomUUID()}`;
+    await env.DOCS.put(key, 'ok');
+    const got = await env.DOCS.get(key);
+    await env.DOCS.delete(key);
+    if ((await got?.text()) !== 'ok') throw new Error('Write/read mismatch');
+    return 'Write, read and delete OK';
+  });
+
+  await run('Claude API key', async () => {
+    if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY secret is not set on the Worker');
+    const res = await fetch('https://api.anthropic.com/v1/models?limit=5', {
+      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+    });
+    if (res.status === 401) throw new Error('Key rejected by Anthropic (invalid or revoked)');
+    if (!res.ok) throw new Error(`Anthropic API returned ${res.status}`);
+    const body = (await res.json()) as { data?: { id: string }[] };
+    return `Key valid · ${body.data?.length ?? 0} models visible (no tokens used)`;
+  });
+
+  return { checks };
+}
+
 // ---------- router ----------
 
 async function route(req: Request, env: Env): Promise<Response> {
@@ -211,6 +255,10 @@ async function route(req: Request, env: Env): Promise<Response> {
     throw new HttpError(501, 'The automatic check (AI reading + field comparison) arrives in the next build.');
   }
   if (p === '/api/admin/users' && m === 'POST') return createUser(req, db, user);
+  if (p === '/api/admin/selftest' && m === 'GET') {
+    requireAdmin(user);
+    return json(await selfTest(env, db));
+  }
   if (p === '/api/admin/purge' && m === 'POST') {
     requireAdmin(user);
     return json({ purged: await purgeExpired(env) });
