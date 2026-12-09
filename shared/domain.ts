@@ -49,9 +49,11 @@ export const ACCEPTED_MIME = [
   'message/rfc822', // .eml
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel',
+  'application/msword', // .doc
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
   'application/octet-stream',
 ];
-export const ACCEPTED_EXT = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.msg', '.eml', '.xlsx', '.xls'];
+export const ACCEPTED_EXT = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.msg', '.eml', '.xlsx', '.xls', '.docx', '.doc'];
 
 export type AppRole = 'admin' | 'logistics' | 'viewer';
 export type ShipmentStatus = 'awaiting_docs' | 'ready_for_review' | 'queried' | 'approved';
