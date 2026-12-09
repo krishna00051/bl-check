@@ -149,8 +149,30 @@ export function docToText(u8: Uint8Array): string {
     .trim();
 }
 
+/** For long spreadsheets: keep each sheet's first rows (headers) plus rows mentioning any keyword. */
+export function narrowSheetText(text: string, keywords: string[], maxChars = 40000): string {
+  if (text.length <= maxChars || !keywords.length) return text;
+  const kw = keywords.map((k) => k.toUpperCase()).filter((k) => k.length >= 4);
+  if (!kw.length) return text;
+  let hits = 0;
+  const out = text.split('\n\n').map((sheet) => {
+    const lines = sheet.split('\n');
+    const keep = new Set<number>([0, 1, 2, 3]); // sheet title + header rows
+    lines.forEach((l, i) => {
+      const u = l.toUpperCase();
+      if (i > 3 && kw.some((k) => u.includes(k))) {
+        hits++;
+        // Address blocks often run over the following rows: keep a window around each hit.
+        for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 10); j++) keep.add(j);
+      }
+    });
+    return lines.filter((_, i) => keep.has(i)).join('\n');
+  });
+  return hits ? `${out.join('\n\n')}\n\n(Only rows mentioning this shipment's customer are shown; the sheet is longer.)` : text;
+}
+
 /** Blocks for one file. Emails are opened and their attachments included. */
-export async function fileToBlocks(name: string, mime: string, data: ArrayBuffer, depth = 0): Promise<{ blocks: Block[]; parts: string[] }> {
+export async function fileToBlocks(name: string, mime: string, data: ArrayBuffer, depth = 0, keywords: string[] = []): Promise<{ blocks: Block[]; parts: string[] }> {
   const e = ext(name);
   const u8 = new Uint8Array(data);
 
@@ -161,7 +183,7 @@ export async function fileToBlocks(name: string, mime: string, data: ArrayBuffer
     return { blocks: [{ type: 'text', text: `Image file: ${name}` }, { type: 'image', source: { type: 'base64', media_type: IMG[e], data: b64(u8) } }], parts: [name] };
   }
   if (e === '.xlsx') {
-    return { blocks: [{ type: 'text', text: `Spreadsheet: ${name}\n\n${xlsxToText(u8)}` }], parts: [name] };
+    return { blocks: [{ type: 'text', text: `Spreadsheet: ${name}\n\n${narrowSheetText(xlsxToText(u8), keywords)}` }], parts: [name] };
   }
   if (e === '.docx') {
     return { blocks: [{ type: 'text', text: `Word document: ${name}\n\n${docxToText(u8)}` }], parts: [name] };

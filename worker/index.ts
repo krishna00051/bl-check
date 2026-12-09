@@ -196,7 +196,11 @@ async function extractDocument(env: Env, db: SupabaseClient, user: User, docId: 
       blDoc?.shipment?.port_of_discharge ? `Port of discharge: ${blDoc.shipment.port_of_discharge}.` : '',
     ].filter(Boolean);
 
-    const { blocks, parts } = await fileToBlocks(doc.file_name, doc.mime_type, await obj.arrayBuffer());
+    // Keywords to narrow long multi-customer sheets: consignee/notify company names and the customer code.
+    const keywords = [firstLine(blDoc?.shipment?.consignee_details), firstLine(blDoc?.shipment?.notify_details), consignee, blDoc?.shipment?.consignee_code?.split(',')[0], inv?.shipment?.consignee_code]
+      .filter((k): k is string => !!k)
+      .flatMap((k) => [k, k.split(/[\s(]/)[0]]);
+    const { blocks, parts } = await fileToBlocks(doc.file_name, doc.mime_type, await obj.arrayBuffer(), 0, doc.doc_type === 'addresses_for_bl' ? keywords : []);
     if (!parts.length) throw new Error('Nothing readable in this file (unsupported format)');
     const extraction = await extractWithClaude({
       apiKey: env.ANTHROPIC_API_KEY,

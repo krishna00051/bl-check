@@ -112,7 +112,7 @@ export async function extractWithClaude(opts: {
 
   const body = {
     model: opts.model,
-    max_tokens: 4096,
+    max_tokens: 16000,
     system:
       'You read export shipping documents for Crescent Foundry, an Indian grey-iron casting exporter, and record field values for a Bill of Lading check. ' +
       'Copy values exactly as printed (keep line breaks in address blocks as "\\n"). Never infer, correct or invent a value: use null when a field is not on the document. ' +
@@ -137,7 +137,7 @@ export async function extractWithClaude(opts: {
       const msg = await res!.text().catch(() => '');
       throw new Error(`Claude API ${res!.status}: ${msg.slice(0, 300)}`);
     }
-    return (await res!.json()) as { content: { type: string; input?: unknown; text?: string }[]; usage?: { input_tokens: number; output_tokens: number } };
+    return (await res!.json()) as { content: { type: string; input?: unknown; text?: string }[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number } };
   };
   type Parsed = Omit<Extraction, 'model' | 'parts' | 'extracted_at'>;
   const parse = (out: Awaited<ReturnType<typeof callClaude>>): { input?: Parsed; text: string } => {
@@ -168,7 +168,11 @@ export async function extractWithClaude(opts: {
     usage = { input_tokens: (usage?.input_tokens ?? 0) + (out.usage?.input_tokens ?? 0), output_tokens: (usage?.output_tokens ?? 0) + (out.usage?.output_tokens ?? 0) };
     const second = parse(out);
     input = second.input;
-    if (!input) throw new Error(`Claude did not return the fields. It said: ${(second.text || text).slice(0, 300)}`);
+    if (!input) {
+      const said = (second.text || text).slice(0, 300);
+      const why = out.stop_reason === 'max_tokens' ? 'the document is too long to process in one go' : `stop reason: ${out.stop_reason ?? 'unknown'}`;
+      throw new Error(`Claude did not return the fields (${why})${said ? `. It said: ${said}` : ''}`);
+    }
   }
   return {
     shipment: input.shipment ?? {},
