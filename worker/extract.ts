@@ -63,7 +63,7 @@ export async function extractWithClaude(opts: {
   blocks: Block[];
   parts: string[];
   fields: FieldDef[];
-  context: { invoice_no: string; consignee_name?: string | null; containers?: string[] };
+  context: { invoice_no: string; consignee_name?: string | null; containers?: string[]; hints?: string[] };
 }): Promise<Extraction> {
   const wanted = keysFor(opts.docType, opts.fields);
   const contKeys = wanted.filter((f) => f.level === 'container' || f.field_key === 'container_no');
@@ -102,8 +102,9 @@ export async function extractWithClaude(opts: {
     `Document type: ${DOC_LABEL[opts.docType]} (file: ${opts.fileName}).`,
     `Shipment: custom invoice ${opts.context.invoice_no}${opts.context.consignee_name ? `, consignee ${opts.context.consignee_name}` : ''}.`,
     opts.context.containers?.length ? `Containers on the Draft BL: ${opts.context.containers.join(', ')}.` : '',
+    ...(opts.context.hints ?? []),
     opts.docType === 'addresses_for_bl'
-      ? 'This sheet may list several customers. Return only the addresses for this shipment\'s consignee; if you cannot tell which one, return nulls and explain in notes.'
+      ? 'This sheet may list several customers. Use the hints above only to find the right customer row/block, then copy that customer\'s addresses from the sheet. If you cannot tell which customer applies, still call record_fields with nulls and explain in notes.'
       : '',
   ]
     .filter(Boolean)
@@ -121,40 +122,61 @@ export async function extractWithClaude(opts: {
     messages: [{ role: 'user', content: [...opts.blocks, { type: 'text', text: `${ctx}\n\nCall the record_fields tool exactly once with the requested fields. Do not answer in prose.` }] }],
   };
 
-  let res: Response | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (res.status !== 429 && res.status !== 529 && res.status < 500) break;
-    await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
-  }
-  if (!res!.ok) {
-    const msg = await res!.text().catch(() => '');
-    throw new Error(`Claude API ${res!.status}: ${msg.slice(0, 300)}`);
-  }
-  const out = (await res!.json()) as { content: { type: string; input?: unknown; text?: string }[]; usage?: { input_tokens: number; output_tokens: number } };
-  let input = out.content.find((c) => c.type === 'tool_use')?.input as Omit<Extraction, 'model' | 'parts' | 'extracted_at'> | undefined;
-  if (!input) {
-    // Fallback: the model answered with JSON text instead of calling the tool.
-    const text = out.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n');
+  const callClaude = async (payload: unknown) => {
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status !== 429 && res.status !== 529 && res.status < 500) break;
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+    }
+    if (!res!.ok) {
+      const msg = await res!.text().catch(() => '');
+      throw new Error(`Claude API ${res!.status}: ${msg.slice(0, 300)}`);
+    }
+    return (await res!.json()) as { content: { type: string; input?: unknown; text?: string }[]; usage?: { input_tokens: number; output_tokens: number } };
+  };
+  type Parsed = Omit<Extraction, 'model' | 'parts' | 'extracted_at'>;
+  const parse = (out: Awaited<ReturnType<typeof callClaude>>): { input?: Parsed; text: string } => {
+    const text = out.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n').trim();
+    const tool = out.content.find((c) => c.type === 'tool_use')?.input as Parsed | undefined;
+    if (tool) return { input: tool, text };
     const m = text.match(/\{[\s\S]*\}/);
     try {
-      input = m ? JSON.parse(m[0]) : undefined;
+      return { input: m ? (JSON.parse(m[0]) as Parsed) : undefined, text };
     } catch {
-      input = undefined;
+      return { text };
     }
+  };
+
+  let out = await callClaude(body);
+  let usage = out.usage;
+  let { input, text } = parse(out);
+  if (!input) {
+    // The model answered in prose (e.g. unsure which customer applies). Ask once more for the tool call.
+    out = await callClaude({
+      ...body,
+      messages: [
+        ...body.messages,
+        { role: 'assistant', content: text || '(no answer)' },
+        { role: 'user', content: 'Now call record_fields. Use null for any field you cannot determine and put your explanation in notes.' },
+      ],
+    });
+    usage = { input_tokens: (usage?.input_tokens ?? 0) + (out.usage?.input_tokens ?? 0), output_tokens: (usage?.output_tokens ?? 0) + (out.usage?.output_tokens ?? 0) };
+    const second = parse(out);
+    input = second.input;
+    if (!input) throw new Error(`Claude did not return the fields. It said: ${(second.text || text).slice(0, 300)}`);
   }
-  if (!input) throw new Error('Claude returned no structured result');
   return {
     shipment: input.shipment ?? {},
     containers: Array.isArray(input.containers) ? input.containers : [],
     notes: input.notes,
     model: opts.model,
     parts: opts.parts,
-    usage: out.usage,
+    usage,
     extracted_at: new Date().toISOString(),
   };
 }

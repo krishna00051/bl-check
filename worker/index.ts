@@ -185,7 +185,16 @@ async function extractDocument(env: Env, db: SupabaseClient, user: User, docId: 
     const { data: others } = await db.from('documents').select('doc_type, extraction').eq('shipment_id', doc.shipment_id).eq('extraction_status', 'done');
     const inv = others?.find((o) => o.doc_type === 'custom_invoice')?.extraction as Extraction | undefined;
     const containers = [...new Set((others ?? []).filter((o) => o.doc_type === 'draft_bl').flatMap((o) => ((o.extraction as Extraction)?.containers ?? []).map((c) => c.container_no)))];
-    const consignee = ship.consignee_name || inv?.shipment?.consignee_details?.split('\n')[0] || null;
+    const blDoc = others?.find((o) => o.doc_type === 'draft_bl')?.extraction as Extraction | undefined;
+    const firstLine = (v?: string | null) => v?.split('\n')[0]?.trim() || null;
+    const consignee = ship.consignee_name || firstLine(inv?.shipment?.consignee_details) || null;
+    // Hints to locate the right customer in multi-customer sheets (used to find the row, never as values).
+    const hints = [
+      blDoc?.shipment?.consignee_details ? `Consignee named on the Draft BL: ${firstLine(blDoc.shipment.consignee_details)}.` : '',
+      blDoc?.shipment?.notify_details ? `Notify party named on the Draft BL: ${firstLine(blDoc.shipment.notify_details)}.` : '',
+      blDoc?.shipment?.consignee_code || inv?.shipment?.consignee_code ? `Customer code: ${inv?.shipment?.consignee_code || blDoc?.shipment?.consignee_code}.` : '',
+      blDoc?.shipment?.port_of_discharge ? `Port of discharge: ${blDoc.shipment.port_of_discharge}.` : '',
+    ].filter(Boolean);
 
     const { blocks, parts } = await fileToBlocks(doc.file_name, doc.mime_type, await obj.arrayBuffer());
     if (!parts.length) throw new Error('Nothing readable in this file (unsupported format)');
@@ -197,7 +206,7 @@ async function extractDocument(env: Env, db: SupabaseClient, user: User, docId: 
       blocks,
       parts,
       fields: (fields ?? []) as FieldDef[],
-      context: { invoice_no: ship.invoice_no, consignee_name: consignee, containers },
+      context: { invoice_no: ship.invoice_no, consignee_name: consignee, containers, hints: doc.doc_type === 'addresses_for_bl' ? hints : [] },
     });
     await db.from('documents').update({ extraction_status: 'done', extraction, extraction_error: null }).eq('id', docId);
     await audit(db, user.id, doc.shipment_id, 'document_read', { file: doc.file_name, model: extraction.model, usage: extraction.usage });
